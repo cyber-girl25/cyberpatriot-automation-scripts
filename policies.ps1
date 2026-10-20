@@ -20,6 +20,259 @@ function Prompt-Policy {
     return $result
 }
 
+function Prompt-Item {
+    param(
+        $itemName,
+        $action
+    )
+    # Defining title and message
+    $title = "[*] " + $itemName
+    $message = $action
+
+    # Defining options
+    $yes = New-Object System.Management.Automation.Host.ChoiceDescription "&Yes", "Yes, do it for ""$itemName"""
+    $no = New-Object System.Management.Automation.Host.ChoiceDescription "&No", "No, leave ""$itemName"" alone"
+    $options = [System.Management.Automation.Host.ChoiceDescription[]]($yes, $no)
+
+    # Presenting the choice to the user, yes is default
+    # Note to self: 0 means yes, 1 means no
+    $result = $host.ui.PromptForChoice($title, $message, $options, 0)
+
+    # Returning the result
+    return $result
+}
+
+function Prompt-Question {
+    param(
+        $title,
+        $message
+    )
+    # Defining title and message
+    $title = "[*] " + $title
+
+    # Defining options
+    $yes = New-Object System.Management.Automation.Host.ChoiceDescription "&Yes", "Yes"
+    $no = New-Object System.Management.Automation.Host.ChoiceDescription "&No", "No"
+    $options = [System.Management.Automation.Host.ChoiceDescription[]]($yes, $no)
+
+    # Presenting the choice to the user, yes is default
+    # Note to self: 0 means yes, 1 means no
+    $result = $host.ui.PromptForChoice($title, $message, $options, 0)
+
+    # Returning the result
+    return $result
+}
+
+function Prompt-Share {
+    param(
+        $shareName,
+        $action
+    )
+    # Defining title and message
+    $title = "[*] " + $shareName
+    $message = $action
+
+    # Defining options
+    $yes = New-Object System.Management.Automation.Host.ChoiceDescription "&Yes", "Stop sharing ""$shareName"""
+    $no = New-Object System.Management.Automation.Host.ChoiceDescription "&No", "Keep sharing ""$shareName"""
+    $options = [System.Management.Automation.Host.ChoiceDescription[]]($yes, $no)
+
+    # Presenting the choice to the user, yes is default
+    # Note to self: 0 means yes, 1 means no
+    $result = $host.ui.PromptForChoice($title, $message, $options, 0)
+
+    # Returning the result
+    return $result
+}
+
+function Find-PolEntry {
+    param(
+        $bytes,
+        $key,
+        $valueName
+    )
+    # Registry.pol entries look like: [key\0;value\0;type;size;data] with everything encoded as UTF-16.
+    # Build the start of the entry we are looking for.
+    $unicode = [System.Text.Encoding]::Unicode
+    $semicolon = [byte[]](0x3B, 0x00)
+    $prefix = [System.Collections.Generic.List[byte]]::new()
+    $prefix.AddRange([byte[]](0x5B, 0x00))
+    $prefix.AddRange($unicode.GetBytes($key))
+    $prefix.AddRange([byte[]](0x00, 0x00))
+    $prefix.AddRange($semicolon)
+    $prefix.AddRange($unicode.GetBytes($valueName))
+    $prefix.AddRange([byte[]](0x00, 0x00))
+    $prefix.AddRange($semicolon)
+
+    # Search after the 8 byte header
+    for ($i = 8; $i -le ($bytes.Length - $prefix.Count); $i++) {
+        $match = $true
+        for ($j = 0; $j -lt $prefix.Count; $j++) {
+            if ($bytes[$i + $j] -ne $prefix[$j]) {
+                $match = $false
+                break
+            }
+        }
+        if ($match) {
+            $typeOffset = $i + $prefix.Count
+            $size = [BitConverter]::ToUInt32($bytes, $typeOffset + 6)
+            $dataOffset = $typeOffset + 12
+            return @{
+                Index      = $i
+                Length     = $prefix.Count + 12 + $size + 2
+                DataOffset = $dataOffset
+                Size       = $size
+            }
+        }
+    }
+    return $null
+}
+
+function Get-LocalGpoDword {
+    param(
+        $key,
+        $valueName
+    )
+    # Read a DWORD from the local Group Policy file (what gpedit.msc shows). Returns $null if it is not configured.
+    $polPath = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"
+    if (-not (Test-Path $polPath)) {
+        return $null
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($polPath)
+    if ($bytes.Length -lt 8) {
+        return $null
+    }
+    $entry = Find-PolEntry -bytes $bytes -key $key -valueName $valueName
+    if ($null -eq $entry -or $entry.Size -ne 4) {
+        return $null
+    }
+    return [BitConverter]::ToUInt32($bytes, $entry.DataOffset)
+}
+
+function Set-LocalGpoValue {
+    param(
+        $key,
+        $valueName,
+        $type,
+        $data
+    )
+    # Write a DWORD or a string into the local Group Policy file so gpedit.msc shows the setting as configured
+    $polFolder = "$env:windir\System32\GroupPolicy\Machine"
+    $polPath = "$polFolder\Registry.pol"
+    $gptIniPath = "$env:windir\System32\GroupPolicy\gpt.ini"
+    $unicode = [System.Text.Encoding]::Unicode
+    $semicolon = [byte[]](0x3B, 0x00)
+
+    if (-not (Test-Path $polFolder)) {
+        New-Item -Path $polFolder -ItemType Directory -Force | Out-Null
+    }
+
+    # Start from the existing file, or a new one with the "PReg" header and version 1
+    $bytes = [byte[]](0x50, 0x52, 0x65, 0x67, 0x01, 0x00, 0x00, 0x00)
+    if (Test-Path $polPath) {
+        $existingBytes = [System.IO.File]::ReadAllBytes($polPath)
+        if ($existingBytes.Length -ge 8) {
+            $bytes = $existingBytes
+        }
+    }
+    $list = [System.Collections.Generic.List[byte]]::new($bytes)
+
+    # Remove the old entry for this value, if there is one
+    $existing = Find-PolEntry -bytes $bytes -key $key -valueName $valueName
+    if ($null -ne $existing) {
+        $list.RemoveRange($existing.Index, $existing.Length)
+    }
+
+    # Work out the data bytes and type code (1 = string, 4 = DWORD)
+    if ($type -eq "String") {
+        $typeCode = 1
+        $dataBytes = [byte[]]($unicode.GetBytes($data) + [byte[]](0x00, 0x00))
+    } else {
+        $typeCode = 4
+        $dataBytes = [BitConverter]::GetBytes([uint32]$data)
+    }
+
+    # Add the new entry: [key\0;value\0;type(4);size(4);data]
+    $list.AddRange([byte[]](0x5B, 0x00))
+    $list.AddRange($unicode.GetBytes($key))
+    $list.AddRange([byte[]](0x00, 0x00))
+    $list.AddRange($semicolon)
+    $list.AddRange($unicode.GetBytes($valueName))
+    $list.AddRange([byte[]](0x00, 0x00))
+    $list.AddRange($semicolon)
+    $list.AddRange([BitConverter]::GetBytes([uint32]$typeCode))
+    $list.AddRange($semicolon)
+    $list.AddRange([BitConverter]::GetBytes([uint32]$dataBytes.Length))
+    $list.AddRange($semicolon)
+    $list.AddRange($dataBytes)
+    $list.AddRange([byte[]](0x5D, 0x00))
+    [System.IO.File]::WriteAllBytes($polPath, $list.ToArray())
+
+    # Register the Registry policy extension in gpt.ini so Group Policy applies Registry.pol, and bump the version
+    $registryExtension = "[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]"
+    if (Test-Path $gptIniPath) {
+        $gptLines = @(Get-Content $gptIniPath)
+    } else {
+        $gptLines = @("[General]")
+    }
+    $extFound = $false
+    $versionFound = $false
+    for ($i = 0; $i -lt $gptLines.Count; $i++) {
+        if ($gptLines[$i] -like "gPCMachineExtensionNames=*") {
+            $extFound = $true
+            if ($gptLines[$i] -notlike "*35378EAC-683F-11D2-A89A-00C04FBBCFA2*") {
+                $gptLines[$i] = $gptLines[$i].Replace("gPCMachineExtensionNames=", "gPCMachineExtensionNames=$registryExtension")
+            }
+        }
+        if ($gptLines[$i] -like "Version=*") {
+            $versionFound = $true
+            $gptLines[$i] = "Version=" + ([int]($gptLines[$i] -split "=")[1] + 1)
+        }
+    }
+    if (-not $extFound) { $gptLines += "gPCMachineExtensionNames=$registryExtension" }
+    if (-not $versionFound) { $gptLines += "Version=1" }
+    Set-Content -Path $gptIniPath -Value $gptLines -Encoding ASCII
+}
+
+function Set-LocalGpoDword {
+    param(
+        $key,
+        $valueName,
+        $data
+    )
+    Set-LocalGpoValue -key $key -valueName $valueName -type "DWORD" -data $data
+}
+
+function Set-LocalGpoString {
+    param(
+        $key,
+        $valueName,
+        $data
+    )
+    Set-LocalGpoValue -key $key -valueName $valueName -type "String" -data $data
+}
+
+function Get-LocalGpoString {
+    param(
+        $key,
+        $valueName
+    )
+    # Read a string from the local Group Policy file (what gpedit.msc shows). Returns $null if it is not configured.
+    $polPath = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"
+    if (-not (Test-Path $polPath)) {
+        return $null
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($polPath)
+    if ($bytes.Length -lt 8) {
+        return $null
+    }
+    $entry = Find-PolEntry -bytes $bytes -key $key -valueName $valueName
+    if ($null -eq $entry -or $entry.Size -lt 2) {
+        return $null
+    }
+    return [System.Text.Encoding]::Unicode.GetString($bytes, $entry.DataOffset, $entry.Size).TrimEnd([char]0)
+}
+
 function Get-SeceditPolicy {
     param(
         $area,
@@ -68,28 +321,6 @@ Revision=1
 
         # Force systemwide updates
         gpupdate /force | Out-Null
-}
-
-function Prompt-Share {
-    param(
-        $shareName,
-        $action
-    )
-    # Defining title and message
-    $title = "[*] " + $shareName
-    $message = $action
-
-    # Defining options
-    $yes = New-Object System.Management.Automation.Host.ChoiceDescription "&Yes", "Stop sharing ""$shareName"""
-    $no = New-Object System.Management.Automation.Host.ChoiceDescription "&No", "Keep sharing ""$shareName"""
-    $options = [System.Management.Automation.Host.ChoiceDescription[]]($yes, $no)
-
-    # Presenting the choice to the user, yes is default
-    # Note to self: 0 means yes, 1 means no
-    $result = $host.ui.PromptForChoice($title, $message, $options, 0)
-
-    # Returning the result
-    return $result
 }
 
 #########################################################################################
@@ -754,6 +985,367 @@ if ($checkFirewall -eq 0) {
         }
     } else {
         Write-Host "`n`t`tThe firewall is enabled for the Domain, Private, and Public profiles."
+    }
+} else {
+    Write-Host "`n`t[!] Skipping '$currentPolicy'"
+}
+
+#########################################################################################
+
+$currentPolicy = "Remote Assistance connections have been disabled"
+$checkRemoteAssistance = Prompt-Policy -policyName $currentPolicy
+
+if ($checkRemoteAssistance -eq 0) {
+    Write-Host "`n`t[!] Checking '$currentPolicy'"
+
+    # Registry locations: the System Properties checkbox, and the Group Policy setting that can override it
+    $remoteAssistancePath = "HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance"
+    $remoteAssistancePolicyPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services"
+
+    # Get the "Allow Remote Assistance connections to this computer" value (1 = allowed, 0 = not allowed)
+    $allowRemoteAssistance = (Get-ItemProperty -Path $remoteAssistancePath).fAllowToGetHelp
+
+    # Get the Group Policy value, if one is configured
+    $policyAllowsRemoteAssistance = $null
+    if (Test-Path $remoteAssistancePolicyPath) {
+        $policyAllowsRemoteAssistance = (Get-ItemProperty -Path $remoteAssistancePolicyPath).fAllowToGetHelp
+    }
+
+    if (($allowRemoteAssistance -ne 0) -or ($null -ne $policyAllowsRemoteAssistance -and $policyAllowsRemoteAssistance -ne 0)) {
+        Write-Host "`n`t`tRemote Assistance connections are allowed. Disabling..."
+
+        # Uncheck "Allow Remote Assistance connections to this computer"
+        Set-ItemProperty -Path $remoteAssistancePath -Name "fAllowToGetHelp" -Value 0
+
+        # Also turn off full control, which only applies when Remote Assistance is allowed
+        Set-ItemProperty -Path $remoteAssistancePath -Name "fAllowFullControl" -Value 0 -ErrorAction SilentlyContinue
+
+        # If a Group Policy setting is allowing Remote Assistance, turn it off there too
+        if ($null -ne $policyAllowsRemoteAssistance -and $policyAllowsRemoteAssistance -ne 0) {
+            Set-ItemProperty -Path $remoteAssistancePolicyPath -Name "fAllowToGetHelp" -Value 0
+        }
+
+        # Force systemwide updates
+        gpupdate /force | Out-Null
+
+        Write-Host "`n`n`t`t[!] Disabled Remote Assistance connections."
+    } else {
+        Write-Host "`n`t`tRemote Assistance connections are disabled."
+    }
+} else {
+    Write-Host "`n`t[!] Skipping '$currentPolicy'"
+}
+
+#########################################################################################
+
+$currentPolicy = "AutoPlay has been disabled [all users]"
+$checkAutoPlay = Prompt-Policy -policyName $currentPolicy
+
+if ($checkAutoPlay -eq 0) {
+    Write-Host "`n`t[!] Checking '$currentPolicy'"
+
+    # Registry location of the "Turn off Autoplay" Group Policy setting
+    $autoPlayPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+    $autoPlayPolicyKey = "Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+
+    # Get the live registry value. 255 (0xFF) means Autoplay is turned off on all drives.
+    $noDriveTypeAutoRun = $null
+    if (Test-Path $autoPlayPath) {
+        $noDriveTypeAutoRun = (Get-ItemProperty -Path $autoPlayPath).NoDriveTypeAutoRun
+    }
+
+    # Get the value in the local Group Policy file. This is what gpedit.msc shows.
+    $policyNoDriveTypeAutoRun = Get-LocalGpoDword -key $autoPlayPolicyKey -valueName "NoDriveTypeAutoRun"
+
+    if (($noDriveTypeAutoRun -eq 255) -and ($policyNoDriveTypeAutoRun -eq 255)) {
+        Write-Host "`n`t`tAutoplay is turned off on all drives."
+    } else {
+        Write-Host "`n`t`tAutoplay is not turned off on all drives. Correcting this..."
+
+        # Make sure the Explorer policy key exists
+        if (-not (Test-Path $autoPlayPath)) {
+            New-Item -Path $autoPlayPath -Force | Out-Null
+        }
+
+        # Enable "Turn off Autoplay" for all drives in the registry so it takes effect now
+        Set-ItemProperty -Path $autoPlayPath -Name "NoDriveTypeAutoRun" -Value 255 -Type DWord
+
+        # Enable it in the local Group Policy so gpedit.msc shows it as Enabled
+        Set-LocalGpoDword -key $autoPlayPolicyKey -valueName "NoDriveTypeAutoRun" -data 255
+
+        # Force systemwide updates
+        gpupdate /force | Out-Null
+
+        # Verify both
+        $newRegistryValue = (Get-ItemProperty -Path $autoPlayPath).NoDriveTypeAutoRun
+        $newPolicyValue = Get-LocalGpoDword -key $autoPlayPolicyKey -valueName "NoDriveTypeAutoRun"
+        if (($newRegistryValue -eq 255) -and ($newPolicyValue -eq 255)) {
+            Write-Host "`n`n`t`t[!] Turned off Autoplay on all drives. Reopen the Local Group Policy Editor to see it."
+        } else {
+            Write-Host "`n`n`t`t[!] Could not turn off Autoplay. Check the Local Group Policy Editor manually."
+        }
+    }
+} else {
+    Write-Host "`n`t[!] Skipping '$currentPolicy'"
+}
+
+#########################################################################################
+
+$currentPolicy = "Windows SmartScreen configured to warn or block"
+$checkSmartScreen = Prompt-Policy -policyName $currentPolicy
+
+if ($checkSmartScreen -eq 0) {
+    Write-Host "`n`t[!] Checking '$currentPolicy'"
+
+    # Registry location of the "Configure Windows Defender SmartScreen" Group Policy setting
+    $smartScreenPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"
+    $smartScreenPolicyKey = "Software\Policies\Microsoft\Windows\System"
+
+    # Get the live registry values. EnableSmartScreen 1 = Enabled, ShellSmartScreenLevel is "Warn" or "Block".
+    $enableSmartScreen = $null
+    $smartScreenLevel = $null
+    if (Test-Path $smartScreenPath) {
+        $smartScreenProps = Get-ItemProperty -Path $smartScreenPath
+        $enableSmartScreen = $smartScreenProps.EnableSmartScreen
+        $smartScreenLevel = $smartScreenProps.ShellSmartScreenLevel
+    }
+
+    # Get the values in the local Group Policy file. This is what gpedit.msc shows.
+    $policyEnableSmartScreen = Get-LocalGpoDword -key $smartScreenPolicyKey -valueName "EnableSmartScreen"
+    $policySmartScreenLevel = Get-LocalGpoString -key $smartScreenPolicyKey -valueName "ShellSmartScreenLevel"
+
+    if (($enableSmartScreen -eq 1) -and ($smartScreenLevel -eq "Warn") -and ($policyEnableSmartScreen -eq 1) -and ($policySmartScreenLevel -eq "Warn")) {
+        Write-Host "`n`t`tWindows SmartScreen is enabled and configured to warn."
+    } else {
+        Write-Host "`n`t`tWindows SmartScreen is not enabled and configured to warn. Correcting this..."
+
+        # Make sure the policy key exists
+        if (-not (Test-Path $smartScreenPath)) {
+            New-Item -Path $smartScreenPath -Force | Out-Null
+        }
+
+        # Enable SmartScreen and set it to Warn in the registry so it takes effect now
+        Set-ItemProperty -Path $smartScreenPath -Name "EnableSmartScreen" -Value 1 -Type DWord
+        Set-ItemProperty -Path $smartScreenPath -Name "ShellSmartScreenLevel" -Value "Warn" -Type String
+
+        # Enable it in the local Group Policy so gpedit.msc shows it as Enabled
+        Set-LocalGpoDword -key $smartScreenPolicyKey -valueName "EnableSmartScreen" -data 1
+        Set-LocalGpoString -key $smartScreenPolicyKey -valueName "ShellSmartScreenLevel" -data "Warn"
+
+        # Force systemwide updates
+        gpupdate /force | Out-Null
+
+        # Verify both
+        $newProps = Get-ItemProperty -Path $smartScreenPath
+        $newPolicyEnable = Get-LocalGpoDword -key $smartScreenPolicyKey -valueName "EnableSmartScreen"
+        $newPolicyLevel = Get-LocalGpoString -key $smartScreenPolicyKey -valueName "ShellSmartScreenLevel"
+        if (($newProps.EnableSmartScreen -eq 1) -and ($newProps.ShellSmartScreenLevel -eq "Warn") -and ($newPolicyEnable -eq 1) -and ($newPolicyLevel -eq "Warn")) {
+            Write-Host "`n`n`t`t[!] Enabled Windows SmartScreen and set it to warn. Reopen the Local Group Policy Editor to see it."
+        } else {
+            Write-Host "`n`n`t`t[!] Could not configure Windows SmartScreen. Check the Local Group Policy Editor manually."
+        }
+    }
+} else {
+    Write-Host "`n`t[!] Skipping '$currentPolicy'"
+}
+
+#########################################################################################
+
+$currentPolicy = "RDP Security Layer set to SSL"
+$checkRdpSecurityLayer = Prompt-Policy -policyName $currentPolicy
+
+if ($checkRdpSecurityLayer -eq 0) {
+    Write-Host "`n`t[!] Checking '$currentPolicy'"
+
+    # Registry locations: the Group Policy setting, and the live RDP listener setting
+    $rdpPolicyPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services"
+    $rdpPolicyKey = "Software\Policies\Microsoft\Windows NT\Terminal Services"
+    $rdpListenerPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+
+    # Get the Security Layer values. 0 = RDP, 1 = Negotiate, 2 = SSL.
+    $securityLayer = $null
+    if (Test-Path $rdpPolicyPath) {
+        $securityLayer = (Get-ItemProperty -Path $rdpPolicyPath).SecurityLayer
+    }
+    $listenerSecurityLayer = $null
+    if (Test-Path $rdpListenerPath) {
+        $listenerSecurityLayer = (Get-ItemProperty -Path $rdpListenerPath).SecurityLayer
+    }
+
+    # Get the value in the local Group Policy file. This is what gpedit.msc shows.
+    $policySecurityLayer = Get-LocalGpoDword -key $rdpPolicyKey -valueName "SecurityLayer"
+
+    if (($securityLayer -eq 2) -and ($listenerSecurityLayer -eq 2) -and ($policySecurityLayer -eq 2)) {
+        Write-Host "`n`t`tThe RDP Security Layer is set to SSL."
+    } else {
+        Write-Host "`n`t`tThe RDP Security Layer is not set to SSL. Setting it to SSL..."
+
+        # Make sure the policy key exists
+        if (-not (Test-Path $rdpPolicyPath)) {
+            New-Item -Path $rdpPolicyPath -Force | Out-Null
+        }
+
+        # Set the Security Layer to SSL in the registry so it takes effect now
+        Set-ItemProperty -Path $rdpPolicyPath -Name "SecurityLayer" -Value 2 -Type DWord
+        if (Test-Path $rdpListenerPath) {
+            Set-ItemProperty -Path $rdpListenerPath -Name "SecurityLayer" -Value 2 -Type DWord
+        }
+
+        # Enable it in the local Group Policy so gpedit.msc shows it as Enabled
+        Set-LocalGpoDword -key $rdpPolicyKey -valueName "SecurityLayer" -data 2
+
+        # Force systemwide updates
+        gpupdate /force | Out-Null
+
+        # Verify
+        $newSecurityLayer = (Get-ItemProperty -Path $rdpPolicyPath).SecurityLayer
+        $newPolicySecurityLayer = Get-LocalGpoDword -key $rdpPolicyKey -valueName "SecurityLayer"
+        if (($newSecurityLayer -eq 2) -and ($newPolicySecurityLayer -eq 2)) {
+            Write-Host "`n`n`t`t[!] Set the RDP Security Layer to SSL. Reopen the Local Group Policy Editor to see it."
+        } else {
+            Write-Host "`n`n`t`t[!] Could not set the RDP Security Layer. Check the Local Group Policy Editor manually."
+        }
+    }
+} else {
+    Write-Host "`n`t[!] Skipping '$currentPolicy'"
+}
+
+#########################################################################################
+
+$currentPolicy = "RDP network level authentication enabled"
+$checkRdpNla = Prompt-Policy -policyName $currentPolicy
+
+if ($checkRdpNla -eq 0) {
+    # Only run this policy if RDP is a critical service
+    $rdpIsCritical = Prompt-Question -title "Remote Desktop (RDP)" -message "Is RDP a critical service on this computer?"
+
+    if ($rdpIsCritical -eq 0) {
+        Write-Host "`n`t[!] Checking '$currentPolicy'"
+
+        # Registry locations: the live RDP listener setting (the Settings app checkbox), and the Group Policy setting that can override it
+        $rdpListenerPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+        $rdpPolicyPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services"
+
+        # Get the live value. 1 = Network Level Authentication required, 0 = not required.
+        $userAuthentication = $null
+        if (Test-Path $rdpListenerPath) {
+            $userAuthentication = (Get-ItemProperty -Path $rdpListenerPath).UserAuthentication
+        }
+
+        # Get the Group Policy value, if one is configured
+        $policyUserAuthentication = $null
+        if (Test-Path $rdpPolicyPath) {
+            $policyUserAuthentication = (Get-ItemProperty -Path $rdpPolicyPath).UserAuthentication
+        }
+
+        if (($userAuthentication -eq 1) -and (($null -eq $policyUserAuthentication) -or ($policyUserAuthentication -eq 1))) {
+            Write-Host "`n`t`tNetwork Level Authentication is required for RDP connections."
+        } else {
+            Write-Host "`n`t`tNetwork Level Authentication is not required for RDP connections. Enabling..."
+
+            # Require Network Level Authentication
+            Set-ItemProperty -Path $rdpListenerPath -Name "UserAuthentication" -Value 1 -Type DWord
+
+            # If a Group Policy setting is turning it off, turn it on there too
+            if ($null -ne $policyUserAuthentication -and $policyUserAuthentication -ne 1) {
+                Set-ItemProperty -Path $rdpPolicyPath -Name "UserAuthentication" -Value 1 -Type DWord
+            }
+
+            # Force systemwide updates
+            gpupdate /force | Out-Null
+
+            # Verify
+            $newUserAuthentication = (Get-ItemProperty -Path $rdpListenerPath).UserAuthentication
+            if ($newUserAuthentication -eq 1) {
+                Write-Host "`n`n`t`t[!] Network Level Authentication is now required for RDP connections."
+            } else {
+                Write-Host "`n`n`t`t[!] Could not enable Network Level Authentication. Check the Remote Desktop settings manually."
+            }
+        }
+    } else {
+        Write-Host "`n`t[!] Skipping '$currentPolicy' because RDP is not a critical service"
+    }
+} else {
+    Write-Host "`n`t[!] Skipping '$currentPolicy'"
+}
+
+#########################################################################################
+
+$currentPolicy = "Windows automatically checks for updates"
+$checkAutoUpdates = Prompt-Policy -policyName $currentPolicy
+
+if ($checkAutoUpdates -eq 0) {
+    Write-Host "`n`t[!] Checking '$currentPolicy'"
+
+    # Registry location of the "Configure Automatic Updates" Group Policy setting
+    $auPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU"
+    $auPolicyKey = "Software\Policies\Microsoft\Windows\WindowsUpdate\AU"
+
+    # Get the live registry values. NoAutoUpdate 0 = Enabled, 1 = Disabled.
+    # AUOptions 2 = notify to download, 3 = auto download and notify to install, 4 = auto download and schedule the install, 5 = allow local admin to choose.
+    $noAutoUpdate = $null
+    $auOptions = $null
+    $scheduledInstallDay = $null
+    $scheduledInstallTime = $null
+    if (Test-Path $auPath) {
+        $auProps = Get-ItemProperty -Path $auPath
+        $noAutoUpdate = $auProps.NoAutoUpdate
+        $auOptions = $auProps.AUOptions
+        $scheduledInstallDay = $auProps.ScheduledInstallDay
+        $scheduledInstallTime = $auProps.ScheduledInstallTime
+    }
+
+    # Get the values in the local Group Policy file. This is what gpedit.msc shows.
+    $policyNoAutoUpdate = Get-LocalGpoDword -key $auPolicyKey -valueName "NoAutoUpdate"
+    $policyAuOptions = Get-LocalGpoDword -key $auPolicyKey -valueName "AUOptions"
+
+    if (($noAutoUpdate -eq 0) -and ($auOptions -in 2..5) -and ($policyNoAutoUpdate -eq 0) -and ($policyAuOptions -in 2..5)) {
+        Write-Host "`n`t`tWindows automatically checks for updates."
+    } else {
+        Write-Host "`n`t`tAutomatic updates are not enabled. Enabling..."
+
+        # Keep an existing valid update option, otherwise use 4 (auto download and schedule the install)
+        $newAuOptions = 4
+        if ($auOptions -in 2..5) {
+            $newAuOptions = $auOptions
+        } elseif ($policyAuOptions -in 2..5) {
+            $newAuOptions = $policyAuOptions
+        }
+
+        # Keep an existing install schedule, otherwise use every day at 3 AM
+        $newInstallDay = 0
+        if ($null -ne $scheduledInstallDay) { $newInstallDay = $scheduledInstallDay }
+        $newInstallTime = 3
+        if ($null -ne $scheduledInstallTime) { $newInstallTime = $scheduledInstallTime }
+
+        # Make sure the policy key exists
+        if (-not (Test-Path $auPath)) {
+            New-Item -Path $auPath -Force | Out-Null
+        }
+
+        # Enable "Configure Automatic Updates" in the registry so it takes effect now
+        Set-ItemProperty -Path $auPath -Name "NoAutoUpdate" -Value 0 -Type DWord
+        Set-ItemProperty -Path $auPath -Name "AUOptions" -Value $newAuOptions -Type DWord
+        Set-ItemProperty -Path $auPath -Name "ScheduledInstallDay" -Value $newInstallDay -Type DWord
+        Set-ItemProperty -Path $auPath -Name "ScheduledInstallTime" -Value $newInstallTime -Type DWord
+
+        # Enable it in the local Group Policy so gpedit.msc shows it as Enabled
+        Set-LocalGpoDword -key $auPolicyKey -valueName "NoAutoUpdate" -data 0
+        Set-LocalGpoDword -key $auPolicyKey -valueName "AUOptions" -data $newAuOptions
+        Set-LocalGpoDword -key $auPolicyKey -valueName "ScheduledInstallDay" -data $newInstallDay
+        Set-LocalGpoDword -key $auPolicyKey -valueName "ScheduledInstallTime" -data $newInstallTime
+
+        # Force systemwide updates
+        gpupdate /force | Out-Null
+
+        # Verify
+        $newAuProps = Get-ItemProperty -Path $auPath
+        $newPolicyNoAutoUpdate = Get-LocalGpoDword -key $auPolicyKey -valueName "NoAutoUpdate"
+        if (($newAuProps.NoAutoUpdate -eq 0) -and ($newPolicyNoAutoUpdate -eq 0)) {
+            Write-Host "`n`n`t`t[!] Enabled automatic updates. Reopen the Local Group Policy Editor to see it."
+        } else {
+            Write-Host "`n`n`t`t[!] Could not enable automatic updates. Check the Local Group Policy Editor manually."
+        }
     }
 } else {
     Write-Host "`n`t[!] Skipping '$currentPolicy'"
