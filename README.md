@@ -2,7 +2,8 @@
 A bunch of scripts to automate routine tasks like policy checks/changes for (mainly) CyberPatriot and similar competitions
 
 ## How to use
-Run this: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`
+Run this for windows: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`
+Run this for linux: `chmod +x *` in the directory with downloaded scripts
 
 ## Currently automated tasks
 ### Policies
