@@ -1,4 +1,3 @@
-#Requires -RunAsAdministrator
 function Prompt-Policy {
     param(
         $policyName
@@ -20,81 +19,104 @@ function Prompt-Policy {
     return $result
 }
 
-function Get-SeceditPolicy {
+function Prompt-User {
     param(
-        $area,
-        $policyName
+        $userName,
+        $action
     )
-    # Creating the temporary file for security stuff
-    $tempFile = "$env:TEMP\secpolicy.inf"
-    secedit /export /cfg $tempFile /areas $area | Out-Null
+    # Defining title and message
+    $title = "[*] " + $userName
+    $message = $action
 
-    # Find the policy line
-    $policyLine = Get-Content $tempFile | Select-String -Pattern $policyName -SimpleMatch
+    # Defining options
+    $yes = New-Object System.Management.Automation.Host.ChoiceDescription "&Yes", "Check ""$policyName"""
+    $no = New-Object System.Management.Automation.Host.ChoiceDescription "&No", "Skip ""$policyName"""
+    $options = [System.Management.Automation.Host.ChoiceDescription[]]($yes, $no)
 
-    # Get rid of the temp file
-    Remove-Item $tempFile
+    # Presenting the choice to the user, yes is default
+    # Note to self: 0 means yes, 1 means no
+    $result = $host.ui.PromptForChoice($title, $message, $options, 0)
 
-    # Return the policy
-    return $policyLine
+    # Returning the result
+    return $result
 }
 
-function Write-SeceditPolicy {
+function Test-BlankPassword {
     param(
-        $area,
-        $policyHeader,
-        $policyLine
+        $userName
     )
-    # Create the configuration string
-        $config = @"
-[Unicode]
-Unicode=yes
-[$policyHeader]
-$policyLine
-[Version]
-signature="`$CHICAGO`$"
-Revision=1        
+    # Load the Windows logon API once
+    if (-not ("Win32.LogonApi" -as [type])) {
+        Add-Type -Namespace Win32 -Name LogonApi -MemberDefinition @'
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool LogonUser(string lpszUsername, string lpszDomain, string lpszPassword, int dwLogonType, int dwLogonProvider, out IntPtr phToken);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool CloseHandle(IntPtr hObject);
+'@
+    }
+
+    # Try to log on with an empty password. Type 3 is network, type 2 is interactive.
+    # Success means the password is blank. Error 1327 means the password is blank but blank passwords
+    # are limited to the console. Error 1385 means that logon type is not allowed for the user, so try the next type.
+    # Any other error means the user has a real password.
+    foreach ($logonType in @(3, 2)) {
+        $token = [IntPtr]::Zero
+        $success = [Win32.LogonApi]::LogonUser($userName, ".", "", $logonType, 0, [ref]$token)
+        $errorCode = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+
+        if ($success) {
+            [void][Win32.LogonApi]::CloseHandle($token)
+            return $true
+        }
+        if ($errorCode -eq 1327) {
+            return $true
+        }
+        if ($errorCode -ne 1385) {
+            return $false
+        }
+    }
+    return $false
+}
+
+#########################################################################################
+
+$currentPolicy = "Remove unauthorized users"
+$checkUnauthorizedUsers = Prompt-Policy -policyName $currentPolicy
+
+if ($checkUnauthorizedUsers -eq 0) {
+    # Get list of authorized users
+    $prompt = @"
+
+Enter the authorized users list. Separate with commas.
+Example: alice,bob,charlie,jane
+Users
 "@
 
-        # Save the text into a temp file
-        $importFile = "$env:TEMP\secupdate.inf"
-        $config | Out-File -Filepath $importFile -Encoding ascii
+    $authorizedUsers = @((Read-Host $prompt) -split ",")
 
-        # import this into the Windows Security Database
-        secedit /configure /db $env:windir\security\local.sdb /cfg $importFile /areas $area | Out-Null
+    # Get list of all users
+    $currentUsers = @((Get-LocalUser).Name)
 
-        # Remove the temp file as it is not needed anymore
-        Remove-Item $importFile
+    # Default users
+    $defaults = @("Administrator", "Guest", "DefaultAccount", "WDAGUtilityAccount")
 
-        # Force systemwide updates
-        gpupdate /force | Out-Null
-}
+    # Inform the user
 
-#########################################################################################
+    # Loop through each current user. If it isn't a default user, check if it's in authorized users. If it isn't, ask the user if it should be removed. If yes, remove it.
+    foreach ($currentUser in $currentUsers) {
+        if ($defaults -notcontains $currentUser) {
+            if ($authorizedUsers -notcontains $currentUser) {
+                $deleteUser = Prompt-User -userName $currentUser -action "User '$currentUser' is not in the provided list of authorized users. Would you like to delete them?"
+                if ($deleteUser -eq 0) {
+                    # Remove user
+                    Remove-LocalUser -Name $currentUser
 
-$currentPolicy = "A sufficient password history is being kept"
-$checkEnforcePasswordHistory = Prompt-Policy -policyName $currentPolicy
-
-if ($checkEnforcePasswordHistory -eq 0) {
-    # Informing the user
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
-
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area SECURITYPOLICY -policyName PasswordHistorySize
-
-    # Get the value from the line
-    $value = [int](($policyLine -split "=")[1].Trim())
-
-    # If the value is 5 or greater, tell that to the user. Otherwise, tell the user the value and ask if they want it changed to 5.
-    if ($value -ge 5) {
-        Write-Host "`n`t`t$value passwords are remembered."
-    } else {
-        Write-Host "`n`t`t$value password(s) are remembered. Changing this to 5..."
-
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "System Access" -policyLine "PasswordHistorySize = 5"
-
-        Write-Host "`n`n`t`t[!] Changed policy to 5 passwords remembered."
+                    Write-Host "`n`t`t[!] Removed user '$currentUser'"
+                } else {
+                    Write-Host "`n`t`tIgnoring user '$currentUser'..."
+                }
+            }
+        }
     }
 } else {
     Write-Host "`n`t[!] Skipping '$currentPolicy'"
@@ -102,331 +124,207 @@ if ($checkEnforcePasswordHistory -eq 0) {
 
 #########################################################################################
 
-$currentPolicy = "Everyone may not access this computer from the network"
-$checkAccessThisComputerFromTheNetwork = Prompt-Policy -policyName $currentPolicy
+$currentPolicy = "Add new users"
+$doAddUsers = Prompt-Policy -policyName $currentPolicy
 
-if ($checkAccessThisComputerFromTheNetwork -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
+if ($doAddUsers -eq 0) {
+    # Get list of users to add
+    $prompt = @"
 
-    # Get the policy line
-    $policyLine = Get-SeceditPolicy -area "USER_RIGHTS" -policyName "SeNetworkLogonRight"
+Enter the list of users to make accounts for. Separate with commas.
+Example: carlisle,burma,emma
+New users
+"@
+    $usersToAdd = @((Read-Host $prompt) -split ",")
 
-    # Get the values
-    $values = (($policyLine -split "=")[1].Trim() -split ",")
-    # If everyone is in the values, remove it.
-    if ("*S-1-1-0" -in $values) {
-        Write-Host "`n`t`tThe group Everyone can access this computer from the network. Removing..."
+    # Get the secure password
+    $prompt = @"
 
-        # Determine the new value
-        $newValues = ($values -ne "*S-1-1-0") -join ","
-        $newPolicy = "SeNetworkLogonRight = $newValues"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "USER_RIGHTS" -policyHeader "Privilege Rights" -policyLine $newPolicy
+Enter the secure password. If none is provided, the default 'CyberPatriot123!' will be used.
+Password
+"@
+    $passwordText = Read-Host $prompt
 
-        Write-Host "`n`n`t`t[!] Removed Everyone from policy."
-    } else {
-        Write-Host "`n`t`tThe group Everyone cannot access this computer from the network."
+    # If none is provided, set password to secure default
+    if ($null -eq $passwordText -or $passwordText -eq "") {
+        $passwordText = "CyberPatriot123!"
     }
+    $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+
+    # Make accounts with passwords
+    foreach ($user in $usersToAdd) {
+            # Create account
+            New-LocalUser -Name $user -Password $password | Out-Null
+
+            # Force password reset on next login
+            net user $user /logonpasswordch:yes | Out-Null
+
+            # Show as password protected
+            net user $user /passwordreq:yes | Out-Null
+
+            Write-Host "`n`t`t[!] Added user '$user'"
+        }
 } else {
     Write-Host "`n`t[!] Skipping '$currentPolicy'"
 }
 
 #########################################################################################
 
-$currentPolicy = "Let Everyone permissions apply to anonymous users [disabled]"
-$checkLetEveryonePermsApplyToAnonUsers = Prompt-Policy -policyName $currentPolicy
+$currentPolicy = "Remove any users that should not be administrators from administrators"
+$checkAdmins = Prompt-Policy -policyName $currentPolicy
 
-if ($checkLetEveryonePermsApplyToAnonUsers -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
+if ($checkAdmins -eq 0) {
+    # Get admin list
+    $prompt = @"
+Enter the authorized administrators list. Separate with commas.
+Example: ellise,jamielou,sydney,caitlin,rachel
+Users
+"@
+    $adminNames = @((Read-Host $prompt) -split ",")
 
-    # Get registry value
-    $everyoneIncludesAnon = (Get-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Lsa").EveryoneIncludesAnonymous
-
-    # If it is disabled, inform the user. Else, inform, change the value, inform again.
-    if ($everyoneIncludesAnon -eq 0) {
-        Write-Host "`n`t`tLet Everyone permissions apply to anonymous users is Disabled"
-    } else {
-        Write-Host "`n`t`tLet Everyone permissions apply to anonymous users is Enabled. Disabling..."
-
-        # Change value of key to 0
-        Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Lsa" -Name "EveryoneIncludesAnonymous" -Value 0
-
-        # Force systemwide updates
-        gpupdate /force | Out-Null
+    $admins = @()
+    foreach ($adminName in $adminNames) {
+        $admins += "$env:COMPUTERNAME\$adminName"
     }
-} else {
-    Write-Host "`n`t[!] Skipping '$currentPolicy"
-}
-
-#########################################################################################
-
-$currentPolicy = "A secure minimum password length is required"
-$checkSecureMinPWrequired = Prompt-Policy -policyName $currentPolicy
-if ($checkSecureMinPWrequired -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
-
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area "SECURITYPOLICY" -policyName "MinimumPasswordLength"
     
-    # Get value
-    $value = [int]($policyLine -split "=")[1].Trim()
+    # Get current admins
+    $currentAdmins = @((Get-LocalGroupMember -Group "Administrators").Name)
 
-    if ($value -ge 10) {
-        Write-Host "`n`t`tThe minimum password length is $value"
-    } else {
-        Write-Host "`n`t`tThe minimum password length is $value. Changing this to 10..."
+    # Loop through current admins, see if it isn't Administrator, if it isn't in admins. If so, ask to remove.
+    foreach ($currentAdmin in $currentAdmins) {
+        if ($currentAdmin -ne "CP\Administrator" -and $admins -notcontains $currentAdmin) {
+            $removeAdmin = Prompt-User -userName $currentAdmin -action "User '$currentAdmin' is not in the provided list of authorized admins. Would you like to remove them?"
+                if ($removeAdmin -eq 0) {
+                    Write-Host "`n`t`tRemoving admin '$currentAdmin'..."
 
-        # Determine new policy line
-        $newPolicy = "MinimumPasswordLength = 10"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "System Access" -policyLine $newPolicy
+                    # Remove user
+                    Remove-LocalGroupMember -Group "Administrators" -Member $currentAdmin
 
-        Write-Host "`n`n`t`t[!] Changed minimum password length to 10 characters."
+                    Write-Host "`n`t`t[!] Removed admin '$currentAdmin'"
+                } else {
+                    Write-Host "`n`t`tIgnoring user '$currentAdmin'..."
+                }
+        }
     }
+    Write-Host "`n`t`t[!] Removed all unauthorized admins"
 } else {
     Write-Host "`n`t[!] Skipping '$currentPolicy'"
 }
 
 #########################################################################################
 
-$currentPolicy = "A secure maximum password age exists"
-$checkSecureMaxPWAgeExists = Prompt-Policy -policyName $currentPolicy
-if ($checkSecureMaxPWAgeExists -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
+$currentPolicy = "Add administrators"
+$doAddAdmins = Prompt-Policy -policyName $currentPolicy
+if ($doAddAdmins -eq 0) {
+    # Get list of admins to add
+    $prompt = @"
 
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area "SECURITYPOLICY" -policyName "MaximumPasswordAge"
-    
-    # Get value
-    $value = [int]($policyLine -split "=")[1].Trim()
+Enter the list of admins to make accounts for. Separate with commas.
+Example: franki,bernadette
+New admins
+"@
+    $adminsToAdd = @((Read-Host $prompt) -split ",")
 
-    if (($value -le 90) -and ($value -ge 1)) {
-        Write-Host "`n`t`tThe maximum password age is $value"
-    } else {
-        Write-Host "`n`t`tThe maximum password age is $value. Changing this to 90..."
+    # Add admins
+    Add-LocalGroupMember -Group "Administrators" -Member $adminsToAdd
 
-        # Determine new policy line
-        $newPolicy = "MaximumPasswordAge = 90"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "System Access" -policyLine $newPolicy
+    Write-Host "`n`t[!] Added new admins to Administrators"
 
-        Write-Host "`n`n`t`t[!] Changed maximum password age to 90."
-    }
 } else {
     Write-Host "`n`t[!] Skipping '$currentPolicy'"
 }
 
 #########################################################################################
 
-$currentPolicy = "A secure lockout threshold exists"
-$checkSecureMaxPWAgeExists = Prompt-Policy -policyName $currentPolicy
-if ($checkSecureMaxPWAgeExists -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
+# NOTE: THIS PART OF THE SCRIPT DOES NOT ACTUALLY CHECK IF PASSWORDS MEET COMPLEXITY REQUIREMENTS.
+# IT IS THE USER'S RESPONSIBILITY TO SEE ALL GIVEN PASSWORDS AND CORRECT THE INSECURE ONES.
+# ADMIN PASSWORDS ARE GIVEN SO THIS SHOULD NOT BE HARD
 
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area "SECURITYPOLICY" -policyName "LockoutBadCount"
-    
-    # Get value
-    $value = [int]($policyLine -split "=")[1].Trim()
+$currentPolicy = "Change insecure passwords"
+$checkInsecurePW = Prompt-Policy -policyName $currentPolicy
 
-    if ($value -eq 10) {
-        Write-Host "`n`t`tThe lockout threshold is $value"
-    } else {
-        Write-Host "`n`t`tThe lockout threshold is $value. Changing this to 10..."
+if ($checkInsecurePW -eq 0) {
+    # Get list of users to change
+    $prompt = @"
 
-        # Determine new policy line
-        $newPolicy = "LockoutBadCount = 10"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "System Access" -policyLine $newPolicy
+Enter the list of users to change passwords for. Separate with commas.
+Example: meta,delta
+Users to change passwords for
+"@
+    $users = @((Read-Host $prompt) -split ",")
 
-        Write-Host "`n`n`t`t[!] Changed lockout threshold age to 10."
+    # Get the secure password
+    $prompt = @"
+
+Enter the secure password. If none is provided, the default 'CyberPatriot123!' will be used.
+Password
+"@
+    $passwordText = Read-Host $prompt
+
+    # If none is provided, set password to secure default
+    if ($null -eq $passwordText -or $passwordText -eq "") {
+        $passwordText = "CyberPatriot123!"
     }
+    $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+
+    # Set password
+    foreach ($user in $users) {
+        Set-LocalUser -Name $user -Password $password
+    }
+
+    Write-Host "`n`t[!] Changed insecure password for all given users"
+
 } else {
     Write-Host "`n`t[!] Skipping '$currentPolicy'"
 }
 
 #########################################################################################
 
-$currentPolicy = "Passwords must meet complexity requirements"
-$checkPWMeetComplexityReqs = Prompt-Policy -policyName $currentPolicy
-if ($checkPWMeetComplexityReqs -eq 0) {
+$currentPolicy = "Give any users without passwords a password"
+$checkNoPasswordUsers = Prompt-Policy -policyName $currentPolicy
+
+if ($checkNoPasswordUsers -eq 0) {
     Write-Host "`n`t[!] Checking '$currentPolicy'"
 
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area "SECURITYPOLICY" -policyName "PasswordComplexity"
-    
-    # Get value
-    $value = [int]($policyLine -split "=")[1].Trim()
+    # Get enabled users that are not "Password protected": a password is not required, one was never set, or the password is blank
+    $noPasswordUsers = @(Get-LocalUser | Where-Object { $_.Enabled -and ((-not $_.PasswordRequired) -or ($null -eq $_.PasswordLastSet) -or (Test-BlankPassword -userName $_.Name)) })
 
-    if ($value -eq 1) {
-        Write-Host "`n`t`tThe policy is enabled."
+    if ($noPasswordUsers.Count -eq 0) {
+        Write-Host "`n`t`tAll enabled users have passwords."
     } else {
-        Write-Host "`n`t`tThe policy is disabled. Enabling..."
+        # Get the secure password
+        $prompt = @"
 
-        # Determine new policy line
-        $newPolicy = "PasswordComplexity = 1"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "System Access" -policyLine $newPolicy
+Enter the secure password. If none is provided, the default 'CyberPatriot123!' will be used.
+Password
+"@
+        $passwordText = Read-Host $prompt
 
-        Write-Host "`n`n`t`t[!] Enabled policy."
-    }
-} else {
-    Write-Host "`n`t[!] Skipping '$currentPolicy'"
-}
+        # If none is provided, set password to secure default
+        if ($null -eq $passwordText -or $passwordText -eq "") {
+            $passwordText = "CyberPatriot123!"
+        }
+        $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
 
-#########################################################################################
+        # Loop through each user without a password. Ask the user if they should be given one. If yes, give it.
+        foreach ($noPasswordUser in $noPasswordUsers) {
+            $userName = $noPasswordUser.Name
+            $givePassword = Prompt-User -userName $userName -action "User '$userName' does not have a password. Would you like to give them one?"
+            if ($givePassword -eq 0) {
+                # Set password
+                Set-LocalUser -Name $userName -Password $password
 
-$currentPolicy = "Behavior of the elevation prompt for administrators in Admin Approval Mode configured to prompt"
-$checkElevationPromptPolicy = Prompt-Policy -policyName $currentPolicy
-if ($checkElevationPromptPolicy -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
+                # Force password reset on next login
+                net user $userName /logonpasswordchg:yes | Out-Null
 
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area "SECURITYPOLICY" -policyName "MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\ConsentPromptBehaviorAdmin"
-    
-    # Get value
-    $value = ($policyLine -split "=")[1]
+                # Show as password protected
+                net user $userName /passwordreq:yes | Out-Null
 
-    if ($value -eq "4,2") {
-        Write-Host "`n`t`tThe policy prompts for consent on the secure desktop."
-    } else {
-        Write-Host "`n`t`tThe policy does not prompt for consent on the secure desktop. Correcting this..."
-
-        # Determine new policy line
-        $newPolicy = "MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\ConsentPromptBehaviorAdmin=4,2"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "Registry Values" -policyLine $newPolicy
-
-        Write-Host "`n`n`t`t[!] Corrected policy to prompting for consent on the secure desktop."
-    }
-} else {
-    Write-Host "`n`t[!] Skipping '$currentPolicy'"
-}
-
-#########################################################################################
-
-$currentPolicy = "Limit local use of blank passwords to console only [enabled]"
-$checkElevationPromptPolicy = Prompt-Policy -policyName $currentPolicy
-if ($checkElevationPromptPolicy -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
-
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area "SECURITYPOLICY" -policyName "MACHINE\System\CurrentControlSet\Control\Lsa\LimitBlankPasswordUse"
-    
-    # Get value
-    $value = ($policyLine -split "=")[1]
-
-    if ($value -eq "4,1") {
-        Write-Host "`n`t`tThe policy limits local use of blank passwords to console only."
-    } else {
-        Write-Host "`n`t`tThe policy does not limit local use of blank passwords to console only. Correcting this..."
-
-        # Determine new policy line
-        $newPolicy = "MACHINE\System\CurrentControlSet\Control\Lsa\LimitBlankPasswordUse=4,1"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "Registry Values" -policyLine $newPolicy
-
-        Write-Host "`n`n`t`t[!] Corrected policy to limiting local use of blank passwords to console only."
-    }
-} else {
-    Write-Host "`n`t[!] Skipping '$currentPolicy'"
-}
-
-#########################################################################################
-
-$currentPolicy = "Do not allow anonymous enumeration of SAM accounts [enabled]"
-$checkElevationPromptPolicy = Prompt-Policy -policyName $currentPolicy
-if ($checkElevationPromptPolicy -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
-
-    # Get policy line
-    $policyLine = Get-SeceditPolicy -area "SECURITYPOLICY" -policyName "MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymousSAM"
-    
-    # Get value
-    $value = ($policyLine -split "=")[1]
-
-    if ($value -eq "4,1") {
-        Write-Host "`n`t`tThe policy does not allow anonymous enumeration of SAM accounts."
-    } else {
-        Write-Host "`n`t`tThe policy allows anonymous enumeration of SAM accounts. Correcting this..."
-
-        # Determine new policy line
-        $newPolicy = "MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymousSAM=4,1"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "SECURITYPOLICY" -policyHeader "Registry Values" -policyLine $newPolicy
-
-        Write-Host "`n`n`t`t[!] Corrected policy to not allowing anonymous enumeration of SAM accounts."
-    }
-} else {
-    Write-Host "`n`t[!] Skipping '$currentPolicy'"
-}
-
-#########################################################################################
-
-$currentPolicy = "Users may not change the system time"
-$checkAccessThisComputerFromTheNetwork = Prompt-Policy -policyName $currentPolicy
-
-if ($checkAccessThisComputerFromTheNetwork -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
-
-    # Get the policy line
-    $policyLine = Get-SeceditPolicy -area "USER_RIGHTS" -policyName "SeSystemtimePrivilege"
-
-    # Get the values
-    $values = (($policyLine -split "=")[1].Trim() -split ",")
-    # If everyone is in the values, remove it.
-    if ("*S-1-5-32-545" -in $values) {
-        Write-Host "`n`t`tThe group Users can change the system time. Removing..."
-
-        # Determine the new value
-        $newValues = ($values -ne "*S-1-5-32-545") -join ","
-        $newPolicy = "SeSystemtimePrivilege = $newValues"
-        
-        # Write the policy
-        Write-SeceditPolicy -area "USER_RIGHTS" -policyHeader "Privilege Rights" -policyLine $newPolicy
-
-        Write-Host "`n`n`t`t[!] Removed Users from policy."
-    } else {
-        Write-Host "`n`t`tThe group Users cannot change the system time."
-    }
-} else {
-    Write-Host "`n`t[!] Skipping '$currentPolicy'"
-}
-
-#########################################################################################
-
-$currentPolicy = "Event log service is running"
-$checkAccessThisComputerFromTheNetwork = Prompt-Policy -policyName $currentPolicy
-
-if ($checkAccessThisComputerFromTheNetwork -eq 0) {
-    Write-Host "`n`t[!] Checking '$currentPolicy'"
-
-    # Get service status and startup type
-    $serviceStatus = (Get-Service -name "EventLog").Status
-    $serviceStartupType = (Get-Service -name "EventLog").StartType
-
-    # Do logic.
-    if (($serviceStatus -eq "Running") -and ($serviceStartupType -eq "Automatic")) {
-        Write-Host "`n`t`tEvent log service is running."
-    } else {
-        Write-Host "`n`t`tEvent log service is not running. Correcting..."
-
-        # Fix the service
-        Set-Service -Name "EventLog" -StartupType "Automatic"
-        Start-Service -Name "EventLog"
-
-        # Force update
-        gpupdate /force | Out-Null
-        
-        Write-Host "`n`n`t`t[!] Event log service is running."
+                Write-Host "`n`t`t[!] Gave user '$userName' a password"
+            } else {
+                Write-Host "`n`t`tIgnoring user '$userName'..."
+            }
+        }
     }
 } else {
     Write-Host "`n`t[!] Skipping '$currentPolicy'"
