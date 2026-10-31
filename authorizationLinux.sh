@@ -2,7 +2,7 @@
 
 read -n 1 -p "Do you want to remove any unauthorized users? Y/N " usersPolicy
 
-if [ $usersPolicy = "Y"]; then
+if [ $usersPolicy = "Y" ]; then
     awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' /etc/passwd
     echo "true"
 else
