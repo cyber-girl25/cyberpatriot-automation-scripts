@@ -21,8 +21,6 @@ sudo touch /usr/share/pam-configs/faillock_reset
  sudo printf '%s\n' "${arr[@]}" > /usr/share/pam-configs/faillock_reset
 }
 
-sudo pam-auth-update
-
 sudo touch /usr/share/pam-configs/faillock_notify
 
 {
