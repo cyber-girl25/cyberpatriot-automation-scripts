@@ -32,7 +32,7 @@ for h in "${human_users_array[@]}"; do
   done
 
   if [[ "$auth" == "unauth" ]]; then
-    sudo userdel --remove-home "$h"
+    sudo userdel -f "$h"
     sudo groupdel "$h"
     echo Removed user $h
   fi
