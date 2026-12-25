@@ -12,6 +12,7 @@ then `sudo ./run_all_policies.sh` - you may have to enter your password
 
 ## Performance
 Training Round 2 Mint 21 - 59 points
+
 Training Round 2 Debian 12 - 68 points
 
 ^ stats without forensics questions and 0 work other than scripts
