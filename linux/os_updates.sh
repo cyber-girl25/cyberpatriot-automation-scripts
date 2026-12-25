@@ -7,7 +7,7 @@ while true; do
         [Yy]* ) 
         {
  arr=('APT::Periodic::Update-Package-Lists "1";')
- sudo printf '%s\n' "${arr[@]}" > /etc/apt/apt.conf.d/20auto-upgrades
+ sudo printf '%s\n' "${arr[@]}" >> /etc/apt/apt.conf.d/20auto-upgrades
 }; break
         ;;
         [Nn]* ) break;;
