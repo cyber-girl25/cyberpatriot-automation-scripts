@@ -9,7 +9,7 @@ echo "Input user names in README. Type colon (:) when done"
 
 read input_uname
 
-while [ input_uname == ":" ]; do
+while [ "$input_uname" == ":" ]; do
   authorized_users+=($input_uname)
 done
 
@@ -30,7 +30,7 @@ for h in "${human_users_array[@]}"; do
     fi
   done
 
-  if [[ "$auth" == "unauth"]]; then
+  if [[ "$auth" == "unauth" ]]; then
     sudo userdel -f "$h"
     sudo groupdel "$h"
     echo Removed user $h
