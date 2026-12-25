@@ -31,9 +31,3 @@ sudo touch /usr/share/pam-configs/faillock_notify
 sudo pam-auth-update --enable faillock
 sudo pam-auth-update --enable faillock_reset
 sudo pam-auth-update --enable faillock_notify
-
-{
- arr=('Using the arrow keys and the spacebar, select Notify on
-account lockout, Reset lockout on success, Lockout on failed logins, and then select <OK>')
- sudo printf '%s\n' "${arr[@]}"
-}
