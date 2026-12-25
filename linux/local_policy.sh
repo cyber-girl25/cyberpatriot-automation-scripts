@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 
 # Address space layout randomization enabled
-sudo sed '/^kernel.randomize_va_space /c kernel.randomize_va_space=2' /etc/sysctl.conf
+sudo sed -i '/^kernel.randomize_va_space /c kernel.randomize_va_space=2' /etc/sysctl.conf
 sudo sysctl --system
