@@ -77,6 +77,8 @@ for h in "${human_admins_array[@]}"; do
   fi
 done
 
+rm /tmp/human_admins.txt
+
 # All users have a maximum password age
 
 declare -a human_users=()
@@ -99,4 +101,23 @@ for h in "${authorized_users[@]}"; do
   sudo chage -M 90 "$h"
   sudo getent shadow "$h"
   
+done
+
+# Removed hidden root user
+awk -F: '$3==0 {print $1}' /etc/passwd > /tmp/root_users.txt
+
+OIFS="$IFS"
+
+IFS=$'\r\n'
+
+root_users=($(cat /tmp/root_users.txt))
+
+IFS="$OIFS"
+
+for u in "${root_users[@]}"; do
+  if [[ "$u" != "root" ]]; then
+    sudo userdel -f "$u"
+    sudo groupdel "$u"
+    echo Removed hidden root user "$u"
+  fi
 done
