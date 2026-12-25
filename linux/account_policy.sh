@@ -34,3 +34,6 @@ sudo pam-auth-update --enable faillock_notify
 
 # Null passwords do not authenticate
 sudo sed -i '/pam_unix/s/nullok//' /etc/pam.d/common-auth
+
+# A default minimum password age is set
+sudo sed -i '/PASS_MIN_DAYS/cPASS_MIN_DAYS 2' /etc/login.defs
