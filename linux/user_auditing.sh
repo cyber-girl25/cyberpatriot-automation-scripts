@@ -7,10 +7,10 @@ declare -a authorized_users=()
 
 echo "Input user names in README. Type colon (:) when done"
 
-input_name=""
+input_uname=""
 
 while [ "$input_uname" != ":" ]; do
-  read input_name
+  read input_uname
   authorized_users+=($input_uname)
 done
 
