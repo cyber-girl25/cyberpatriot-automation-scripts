@@ -7,9 +7,10 @@ declare -a authorized_users=()
 
 echo "Input user names in README. Type colon (:) when done"
 
-read input_uname
+input_name=""
 
 while [ "$input_uname" != ":" ]; do
+  read input_name
   authorized_users+=($input_uname)
 done
 
@@ -22,8 +23,8 @@ human_users_array=($(cat /tmp/human_users.txt))
 IFS="$OIFS"
 
 for h in "${human_users_array[@]}"; do
+  auth="unauth"
   for a in "${authorized_users[@]}"; do
-    auth="unauth"
     if [[ "$h" == "$a" ]]; then
       auth="auth"
       continue
