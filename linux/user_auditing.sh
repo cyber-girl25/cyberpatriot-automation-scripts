@@ -22,7 +22,7 @@ human_users_array=($(cat /tmp/human_users.txt))
 IFS="$OIFS"
 
 for h in "${human_users_array[@]}"; do
-  for a in "${authorized_users[@]}" do
+  for a in "${authorized_users[@]}"; do
     auth="unauth"
     if [[ "$h" == "$a" ]]; then
       auth="auth"
