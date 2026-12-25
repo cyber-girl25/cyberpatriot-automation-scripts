@@ -9,7 +9,7 @@ echo "Input user names in README. Type colon (:) when done"
 
 read input_uname
 
-while [ "$input_uname" == ":" ]; do
+while [ "$input_uname" != ":" ]; do
   authorized_users+=($input_uname)
 done
 
