@@ -14,3 +14,4 @@ sudo sysctl --system
 
 # IPv4 forwarding has been disabled
 sudo sed -i '/net.ipv4.ip_forward/cnet.ipv4.ip_forward=0' /etc/sysctl.conf
+sudo sysctl --system
