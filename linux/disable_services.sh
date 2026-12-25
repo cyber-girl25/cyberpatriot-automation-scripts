@@ -39,3 +39,13 @@ while true; do
         * ) echo "Please answer yes or no.";;
     esac
 done
+
+# Apache2 service has been disabled or removed
+while true; do
+    read -p "Disable Apache2 service? [y/n] " yn
+    case $yn in
+        [Yy]* ) sudo systemctl disable --now apache2; break;;
+        [Nn]* ) break;;
+        * ) echo "Please answer yes or no.";;
+    esac
+done
