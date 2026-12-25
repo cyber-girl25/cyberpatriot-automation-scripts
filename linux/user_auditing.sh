@@ -32,7 +32,7 @@ for h in "${human_users_array[@]}"; do
   done
 
   if [[ "$auth" == "unauth" ]]; then
-    sudo userdel --remove-home "$h"
+    sudo userdel -f "$h"
     sudo groupdel "$h"
     echo Removed user $h
   fi
@@ -74,5 +74,25 @@ for h in "${human_admins_array[@]}"; do
   if [[ "$auth" == "unauth" ]]; then
     sudo gpasswd -d "$h" sudo
     echo Removed admin $h
+  fi
+done
+
+# All users have a maximum password age
+
+declare -a human_users=()
+
+echo "Input user names in README. Do not enter your own username. Type colon (:) when done"
+
+input_uname=""
+
+while [ "$input_uname" != ":" ]; do
+  read input_uname
+  human_users+=($input_uname)
+done
+
+for h in "${human_users[@]}"; do
+  if [[ "$h" != ":" ]]; then
+    sudo chage -M 90 "$h"
+    sudo getent shadow "$h"
   fi
 done
