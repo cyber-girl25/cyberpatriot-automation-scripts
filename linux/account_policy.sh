@@ -31,3 +31,6 @@ sudo touch /usr/share/pam-configs/faillock_notify
 sudo pam-auth-update --enable faillock
 sudo pam-auth-update --enable faillock_reset
 sudo pam-auth-update --enable faillock_notify
+
+# Null passwords do not authenticate
+sudo sed -i '/^"pam_unix/ s/nullok//' /etc/pam.d/common-auth
