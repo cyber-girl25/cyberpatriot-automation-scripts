@@ -29,3 +29,13 @@ while true; do
         * ) echo "Please answer yes or no.";;
     esac
 done
+
+# FTP service has been disabled or removed
+while true; do
+    read -p "Disable FTP service? [y/n] " yn
+    case $yn in
+        [Yy]* ) sudo systemctl disable --now vsftpd; break;;
+        [Nn]* ) break;;
+        * ) echo "Please answer yes or no.";;
+    esac
+done
