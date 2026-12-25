@@ -88,11 +88,11 @@ read yn
 echo "Input user names in README. Do not enter your own username. Type colon (:) when done"
 
 for h in "${authorized_users[@]}"; do
-  if [[ "$h" != ":" ]]; then
+  if [[ "$h" == ":" ]]; then
     continue
   fi
 
-  if [[ "$h" != "$yn" ]]; then
+  if [[ "$h" == "$yn" ]]; then
     continue
   fi
   
