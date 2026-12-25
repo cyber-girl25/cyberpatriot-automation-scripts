@@ -76,3 +76,21 @@ for h in "${human_admins_array[@]}"; do
     echo Removed admin $h
   fi
 done
+
+# All users have a maximum password age
+
+declare -a human_users=()
+
+echo "Input user names in README. Type colon (:) when done"
+
+input_uname=""
+
+while [ "$input_uname" != ":" ]; do
+  read input_uname
+  human_users+=($input_uname)
+done
+
+for h in "${human_users[@]}"; do
+  sudo chage -M 90 "$h"
+  sudo getent shadow "$h"
+done
