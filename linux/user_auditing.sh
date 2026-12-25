@@ -81,7 +81,7 @@ done
 
 declare -a human_users=()
 
-echo "Input user names in README. Type colon (:) when done"
+echo "Input user names in README. Do not enter your own username. Type colon (:) when done"
 
 input_uname=""
 
@@ -91,6 +91,8 @@ while [ "$input_uname" != ":" ]; do
 done
 
 for h in "${human_users[@]}"; do
-  sudo chage -M 90 "$h"
-  sudo getent shadow "$h"
+  if [[ "$h" != ":" ]]; then
+    sudo chage -M 90 "$h"
+    sudo getent shadow "$h"
+  fi
 done
