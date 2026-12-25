@@ -37,3 +37,42 @@ for h in "${human_users_array[@]}"; do
     echo Removed user $h
   fi
 done
+
+rm /tmp/human_users.txt
+
+# Remove unauthorized administrators
+getent group sudo | cut -d: -f4 > /tmp/human_admins.txt
+
+declare -a auth_admins=()
+
+echo "Input admins in README. Type colon (:) when done"
+
+input_uname=""
+
+while [ "$input_uname" != ":" ]; do
+  read input_uname
+  auth_admins+=($input_uname)
+done
+
+OIFS="$IFS"
+
+IFS=$','
+
+human_admins_array=($(cat /tmp/human_admins.txt))
+
+IFS="$OIFS"
+
+for h in "${human_admins_array[@]}"; do
+  auth="unauth"
+  for a in "${auth_admins[@]}"; do
+    if [[ "$h" == "$a" ]]; then
+      auth="auth"
+      continue
+    fi
+  done
+
+  if [[ "$auth" == "unauth" ]]; then
+    sudo gpasswd -d "$h" sudo
+    echo Removed admin $h
+  fi
+done
