@@ -136,7 +136,7 @@ for file in /etc/sudoers.d/*; do
     continue
   fi
 
-  if [[ "$file" == "/etc/sudoers.d/README"] ]; then
+  if [[ "$file" == "/etc/sudoers.d/README" ]]; then
     continue
   fi
 
