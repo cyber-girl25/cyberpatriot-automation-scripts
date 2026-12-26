@@ -150,3 +150,28 @@ for file in /etc/sudoers.d/*; do
   fi
   
 done
+
+# Give user a password
+sudo awk -F: '$3 >= 1000 {print}' /etc/passwd | awk -F: '$3 != 65534 {print $1}' > /tmp/human.txt
+
+OIFS="$IFS"
+
+IFS=$','
+
+humanarray=($(cat /tmp/human.txt))
+
+IFS="$OIFS"
+
+echo "" > /tmp/blank.txt
+
+for u in "${humanarray[@]}"; do
+  sudo cat /etc/shadow | grep "$u" | awk -F: '{print $2}' > /tmp/passwd.txt
+  
+  if [[ $(diff /tmp/blank.txt /tmp/passwd.txt) ]]; then
+    continue
+  else
+    echo "CyberPatriot123!" | sudo passwd "$u" --stdin
+    echo Gave "$u" password CyberPatriot123!
+  fi
+  
+done
