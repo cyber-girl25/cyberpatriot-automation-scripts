@@ -124,27 +124,27 @@ done
 
 # Removed hidden administrator
 for file in /etc/sudoers.d/*; do
-  if [[ "$file" == "/etc/sudoers.d/0pwfeedback"]]; then
+  if [[ "$file" == "/etc/sudoers.d/0pwfeedback" ]]; then
     continue
   fi
 
-  if [[ "$file" == "/etc/sudoers.d/mintdrivers"]]; then
+  if [[ "$file" == "/etc/sudoers.d/mintdrivers" ]]; then
     continue
   fi
 
-  if [[ "$file" == "/etc/sudoers.d/mintupdate"]]; then
+  if [[ "$file" == "/etc/sudoers.d/mintupdate" ]]; then
     continue
   fi
 
-  if [[ "$file" == "/etc/sudoers.d/README"]]; then
+  if [[ "$file" == "/etc/sudoers.d/README"] ]; then
     continue
   fi
 
-  if [[ "$file" == "/etc/sudoers.d/zfs"]]; then
+  if [[ "$file" == "/etc/sudoers.d/zfs" ]]; then
     continue
   fi
 
-  if cat "$file" | grep -Fxq 'NOPASSWD'; then
+  if cat "$file" | grep 'NOPASSWD'; then
     echo Removing "$file"
     sudo rm $file
   fi
